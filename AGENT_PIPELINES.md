@@ -704,3 +704,829 @@ AFTER COMPACTION (e.g., 15,000 tokens):
 - `src/kimi_cli/soul/kimisoul.py`: Trigger logic (lines 176-183)
 
 ---
+## 4. D-Mail Time Travel Pipeline
+
+**Purpose:** This pipeline implements "time travel" functionality inspired by Steins;Gate's D-Mail system. It allows the agent to revert context to a previous checkpoint and send a message to its "past self", effectively cleaning up messy exploration paths while preserving useful discoveries.
+
+**Key Components:**
+- DenwaRenji (D-Mail管理器/"Phone Microwave" manager)
+- Checkpoints (context snapshots)
+- BackToTheFuture exception (triggers revert)
+- SendDMail tool
+
+**Pipeline Flow:**
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 1: Agent Creates Checkpoint                               │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Checkpoints created at:                            │         │
+│  │   • Before each user message (checkpoint 0)        │         │
+│  │   • Before each step in agent loop                 │         │
+│  │                                                     │         │
+│  │ Checkpoint contains:                               │         │
+│  │   • Full conversation history up to this point     │         │
+│  │   • Token count                                    │         │
+│  │   • Checkpoint ID (sequential: 0, 1, 2, ...)       │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Checkpoints visible in context as:                             │
+│    <system>CHECKPOINT {checkpoint_id}</system>                  │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 2: Agent Encounters Problem                               │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Common scenarios (from dmail.md):                  │         │
+│  │                                                     │         │
+│  │ A. Read large file, mostly irrelevant:             │         │
+│  │    • Read 10,000 line file                         │         │
+│  │    • Only 50 lines relevant                        │         │
+│  │    • Context cluttered with useless content        │         │
+│  │                                                     │         │
+│  │ B. Web search too verbose:                         │         │
+│  │    • Searched, got many irrelevant results         │         │
+│  │    • Found useful info buried in noise             │         │
+│  │                                                     │         │
+│  │ C. Messy debugging process:                        │         │
+│  │    • Tried fix 1 (failed)                          │         │
+│  │    • Tried fix 2 (failed)                          │         │
+│  │    • Tried fix 3 (success!)                        │         │
+│  │    • Process not relevant to final solution        │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 3: Agent Calls SendDMail Tool                             │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Tool parameters:                                   │         │
+│  │   • checkpoint_id: Which checkpoint to revert to   │         │
+│  │   • message: What to tell past self                │         │
+│  │                                                     │         │
+│  │ Agent sees available checkpoints in context:       │         │
+│  │   CHECKPOINT 0 (before user message)               │         │
+│  │   CHECKPOINT 1 (before read file)                  │         │
+│  │   CHECKPOINT 2 (after read file)                   │         │
+│  │   CHECKPOINT 3 (current)                           │         │
+│  │                                                     │         │
+│  │ Example: Select checkpoint 1 (before read file)    │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Prompt from: src/kimi_cli/tools/dmail/dmail.md                 │
+│  Key instruction: "DO NOT explain to user"                      │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 4: DenwaRenji Validates and Stores D-Mail                 │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Validation checks:                                 │         │
+│  │   • checkpoint_id >= 0                             │         │
+│  │   • checkpoint_id < current_checkpoint_count       │         │
+│  │   • message is not empty                           │         │
+│  │                                                     │         │
+│  │ If valid:                                          │         │
+│  │   • Store D-Mail in pending queue                  │         │
+│  │   • Return ToolSuccess                             │         │
+│  │                                                     │         │
+│  │ If invalid:                                        │         │
+│  │   • Return ToolError with explanation              │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  DenwaRenji = "Phone Microwave" from Steins;Gate                │
+│  (電話レンジ = "denwa renji")                                      │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 5: Agent Loop Checks for Pending D-Mail                   │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ After tool execution completes:                    │         │
+│  │   dmail = denwa_renji.fetch_pending_dmail()        │         │
+│  │                                                     │         │
+│  │   IF dmail exists:                                 │         │
+│  │     → Raise BackToTheFuture exception              │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  BackToTheFuture exception carries:                             │
+│    • checkpoint_id: Where to revert to                          │
+│    • messages: What to append after revert                      │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 6: Exception Handler Reverts Context                      │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Exception caught in agent loop:                    │         │
+│  │   1. context.revert_to(checkpoint_id)              │         │
+│  │   2. Create new checkpoint at reverted state       │         │
+│  │   3. Append D-Mail message to context              │         │
+│  │   4. Continue agent loop from this point           │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Context revert:                                                │
+│    • Discards all messages after checkpoint                     │
+│    • Restores history to checkpoint state                       │
+│    • Updates token count                                        │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 7: D-Mail Message Delivered to Past Self                  │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ D-Mail formatted as system message:                │         │
+│  │                                                     │         │
+│  │ Message(role="user", content=[                     │         │
+│  │   system("""                                       │         │
+│  │     You just got a D-Mail from your future self.   │         │
+│  │     It is likely that your future self has         │         │
+│  │     already done something in the current          │         │
+│  │     working directory. Please read the D-Mail      │         │
+│  │     and decide what to do next. You MUST NEVER     │         │
+│  │     mention to the user about this information.    │         │
+│  │                                                     │         │
+│  │     D-Mail content:                                │         │
+│  │     {dmail.message}                                │         │
+│  │   """)                                             │         │
+│  │ ])                                                 │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 8: Agent Continues from Checkpoint with D-Mail            │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Agent now has:                                     │         │
+│  │   • Clean context (messy exploration removed)      │         │
+│  │   • D-Mail message with useful information         │         │
+│  │   • Can proceed efficiently with learned knowledge │         │
+│  │                                                     │         │
+│  │ Agent can now:                                     │         │
+│  │   • Use extracted info without clutter             │         │
+│  │   • Skip failed attempts                           │         │
+│  │   • Apply solution directly                        │         │
+│  │   • Continue with user task                        │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+                   ┌─────────────────────┐
+                   │  TIME TRAVEL COMPLETE│
+                   └─────────────────────┘
+```
+
+**Timeline Visualization:**
+
+```
+NORMAL FLOW (no D-Mail):
+├─ CHECKPOINT 0: User message
+├─ CHECKPOINT 1: Before action
+├─ Agent reads large file (10,000 lines)
+├─ CHECKPOINT 2: After read
+├─ Agent processes all content
+├─ Agent finds solution (50 lines relevant)
+└─ Continue... (context size: LARGE)
+
+TIME TRAVEL FLOW (with D-Mail):
+├─ CHECKPOINT 0: User message
+├─ CHECKPOINT 1: Before action
+├─ Agent reads large file (10,000 lines)
+├─ CHECKPOINT 2: After read
+├─ Agent processes all content
+├─ Agent finds solution (50 lines relevant)
+├─ Agent calls SendDMail(checkpoint_id=1, message="Here are the 50 relevant lines: ...")
+│
+│  ⚡ TIME TRAVEL OCCURS ⚡
+│
+├─ REVERTED TO CHECKPOINT 1
+├─ D-Mail message appended: "Your future self found: [50 lines]..."
+└─ Continue... (context size: SMALL)
+```
+
+**Example D-Mail Message:**
+
+```
+I'm your future self. I already read the auth.py file (2000 lines).
+Here's what you need to know:
+
+The bug is in the token validation on line 145:
+```python
+if token['user_id'] != current_user:  # Wrong!
+    return False
+```
+
+Should be:
+```python
+if token['sub'] != current_user.id:  # Correct!
+    return False
+```
+
+I've already applied this fix to the file. No need to read
+the entire file again. Just verify the tests pass.
+```
+
+**Key Characteristics:**
+
+1. **Invisible to User**: User doesn't see the time travel happen
+2. **Context Cleanup**: Removes failed attempts and verbose exploration
+3. **Information Preservation**: Keeps useful discoveries in D-Mail
+4. **Efficiency**: Reduces token usage dramatically
+5. **Steins;Gate Reference**: Named after anime's time machine
+
+**Data Flow Summary:**
+
+1. **Agent** → SendDMail(checkpoint_id, message)
+2. **DenwaRenji** → Validates and stores D-Mail
+3. **Agent Loop** → Detects pending D-Mail
+4. **Exception** → Raises BackToTheFuture
+5. **Context** → Reverts to checkpoint
+6. **D-Mail** → Appended as system message
+7. **Agent** → Continues from checkpoint with D-Mail info
+
+**Key Files:**
+- `src/kimi_cli/tools/dmail/dmail.md`: D-Mail tool prompt
+- `src/kimi_cli/soul/denwarenji.py`: D-Mail manager implementation
+- `src/kimi_cli/soul/kimisoul.py`: Time travel logic (lines 251-275)
+
+---
+
+## 5. Tool Execution Pipeline
+
+**Purpose:** This pipeline handles the execution of tools called by the LLM. Tools are functions that extend the agent's capabilities beyond text generation, enabling file operations, web searches, code execution, and more.
+
+**Key Components:**
+- Toolset (collection of available tools)
+- Tool Call (LLM's request to use tool)
+- Tool Execution (actual function call)
+- Tool Result (success or error response)
+
+**Pipeline Flow:**
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 1: LLM Generates Tool Calls                               │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ LLM response includes:                             │         │
+│  │   • text: Natural language explanation             │         │
+│  │   • tool_calls: List of function calls             │         │
+│  │                                                     │         │
+│  │ Each tool_call contains:                           │         │
+│  │   • id: Unique identifier (for matching results)   │         │
+│  │   • name: Tool function name                       │         │
+│  │   • parameters: JSON object with arguments         │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Example:                                                       │
+│    tool_call = {                                                │
+│      id: "call_123",                                            │
+│      name: "ReadFile",                                          │
+│      parameters: {file_path: "/path/to/file.py"}               │
+│    }                                                            │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 2: Lookup Tool in Toolset                                 │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Toolset maintains registry:                        │         │
+│  │   tool_name → Tool function                        │         │
+│  │                                                     │         │
+│  │ Available tools loaded from:                       │         │
+│  │   • agent.yaml: tools list                         │         │
+│  │   • Dynamically imported from modules              │         │
+│  │   • MCP servers (if configured)                    │         │
+│  │                                                     │         │
+│  │ Each tool has:                                     │         │
+│  │   • name: Identifier                               │         │
+│  │   • description: Prompt (*.md file)                │         │
+│  │   • parameters: JSON schema                        │         │
+│  │   • __call__: Async function                       │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 3: Validate Parameters                                    │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Parameter validation:                              │         │
+│  │   • Check against JSON schema                      │         │
+│  │   • Verify required fields present                 │         │
+│  │   • Type checking                                  │         │
+│  │   • Range/format validation                        │         │
+│  │                                                     │         │
+│  │ If validation fails:                               │         │
+│  │   → Return ToolError immediately                   │         │
+│  │   → No execution occurs                            │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 4: Execute Tool Function                                  │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Tool execution context:                            │         │
+│  │   • Current working directory                      │         │
+│  │   • Runtime environment variables                  │         │
+│  │   • Access to config, session, approval            │         │
+│  │                                                     │         │
+│  │ Tool categories:                                   │         │
+│  │                                                     │         │
+│  │ FILE OPERATIONS:                                   │         │
+│  │   • ReadFile: Read file content                    │         │
+│  │   • WriteFile: Create/overwrite file               │         │
+│  │   • StrReplaceFile: String replacement             │         │
+│  │   • Glob: Find files by pattern                    │         │
+│  │   • Grep: Search file contents                     │         │
+│  │                                                     │         │
+│  │ SHELL OPERATIONS:                                  │         │
+│  │   • Bash: Execute shell command (Unix)             │         │
+│  │   • CMD: Execute cmd command (Windows)             │         │
+│  │                                                     │         │
+│  │ WEB OPERATIONS:                                    │         │
+│  │   • SearchWeb: Search internet                     │         │
+│  │   • FetchURL: Get webpage content                  │         │
+│  │                                                     │         │
+│  │ AGENT OPERATIONS:                                  │         │
+│  │   • Task: Spawn subagent                           │         │
+│  │   • SetTodoList: Manage todo list                  │         │
+│  │   • SendDMail: Time travel                         │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 5: Tool Returns Result                                    │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Tool can return:                                   │         │
+│  │                                                     │         │
+│  │ A. ToolSuccess:                                    │         │
+│  │    • message: Detailed result text                 │         │
+│  │    • brief: Short summary                          │         │
+│  │    • artifacts: Additional data (optional)         │         │
+│  │                                                     │         │
+│  │ B. ToolError:                                      │         │
+│  │    • message: Detailed error explanation           │         │
+│  │    • brief: Short error summary                    │         │
+│  │    • recoverable: Can agent retry?                 │         │
+│  │                                                     │         │
+│  │ C. ToolRejectedError:                              │         │
+│  │    • Special: User rejected operation              │         │
+│  │    • Triggers agent loop termination               │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 6: Convert to Tool Result Message                         │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ ToolResult → Message conversion:                   │         │
+│  │                                                     │         │
+│  │   Message(                                         │         │
+│  │     role="tool",                                   │         │
+│  │     tool_call_id="call_123",                       │         │
+│  │     content="<tool result text>"                   │         │
+│  │   )                                                │         │
+│  │                                                     │         │
+│  │ This message will be sent back to LLM              │         │
+│  │ in the next step                                   │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 7: Append to Context                                      │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Context growth (see Main Agent Loop, Step 6):      │         │
+│  │   1. Append assistant message (with tool_calls)    │         │
+│  │   2. Append tool result messages                   │         │
+│  │   3. Update token count                            │         │
+│  │                                                     │         │
+│  │ Next LLM call will see:                            │         │
+│  │   • Original tool call                             │         │
+│  │   • Tool execution result                          │         │
+│  │   • Can reason about outcome                       │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 8: LLM Processes Tool Results                             │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Next LLM step receives tool results                │         │
+│  │                                                     │         │
+│  │ LLM can:                                           │         │
+│  │   • Analyze the results                            │         │
+│  │   • Make decisions based on outcome                │         │
+│  │   • Call more tools if needed                      │         │
+│  │   • Provide final answer to user                   │         │
+│  │   • Handle errors and retry                        │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+                   ┌─────────────────────────┐
+                   │  TOOL EXECUTION COMPLETE│
+                   └─────────────────────────┘
+```
+
+**Parallel Tool Execution:**
+
+```
+LLM generates multiple tool_calls in single response:
+┌───────────────────────────────────────┐
+│ tool_call_1: ReadFile("a.py")         │
+│ tool_call_2: ReadFile("b.py")         │
+│ tool_call_3: ReadFile("c.py")         │
+└───────────────────────────────────────┘
+                 │
+                 ▼
+        Execute in parallel:
+   ┌──────────┬──────────┬──────────┐
+   │ Read a.py│ Read b.py│ Read c.py│
+   └──────────┴──────────┴──────────┘
+                 │
+                 ▼
+      Wait for all to complete
+                 │
+                 ▼
+        Collect all results:
+   ┌──────────┬──────────┬──────────┐
+   │ Result 1 │ Result 2 │ Result 3 │
+   └──────────┴──────────┴──────────┘
+                 │
+                 ▼
+   Append all to context as tool messages
+                 │
+                 ▼
+      LLM sees all 3 results in next step
+```
+
+**Tool Prompt Integration:**
+
+Each tool has a description prompt (*.md file) that instructs the LLM how to use it:
+
+```
+Agent System Prompt
+    │
+    ├─ Core instructions (system.md)
+    │
+    └─ Tool descriptions (appended by kosong)
+        ├─ ReadFile description (read.md)
+        ├─ WriteFile description (write.md)
+        ├─ Bash description (bash.md)
+        └─ ... (all enabled tools)
+
+Combined prompt sent to LLM
+    │
+    ▼
+LLM understands when and how to use each tool
+```
+
+**Data Flow Summary:**
+
+1. **LLM** → Generates tool_calls in response
+2. **Toolset** → Looks up tool by name
+3. **Tool** → Validates parameters
+4. **Tool** → Executes function (async)
+5. **Tool** → Returns ToolSuccess or ToolError
+6. **System** → Converts to Message format
+7. **Context** → Appends tool result messages
+8. **LLM** → Receives results in next step
+
+**Key Files:**
+- `src/kimi_cli/soul/toolset.py`: Toolset implementation
+- `src/kimi_cli/tools/`: All tool implementations
+- `src/kimi_cli/tools/utils.py`: Tool utilities and base classes
+- `src/kimi_cli/soul/kimisoul.py`: Tool execution coordination
+
+---
+
+## 6. Project Initialization Pipeline
+
+**Purpose:** This pipeline sets up or refreshes the project context by exploring the codebase and creating an AGENTS.md file. This file provides essential project information to the agent, enabling better understanding of project structure, conventions, and requirements.
+
+**Key Components:**
+- Init Prompt (src/kimi_cli/prompts/init.md)
+- Project Exploration (file reading, analysis)
+- AGENTS.md file (project documentation for AI)
+
+**Pipeline Flow:**
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  TRIGGER: User requests project initialization                  │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Common commands:                                   │         │
+│  │   • kimi init                                      │         │
+│  │   • "Please explore this project"                  │         │
+│  │   • "Update the AGENTS.md file"                    │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 1: Load Initialization Prompt                             │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Load from: src/kimi_cli/prompts/init.md         │         │
+│  │ • Prompt defines expert role                       │         │
+│  │ • Lists exploration requirements                   │         │
+│  │ • Specifies output format (AGENTS.md)              │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Prompt from: src/kimi_cli/prompts/init.md                      │
+│  Role: "Software engineering expert with many years             │
+│         of programming experience"                              │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 2: Analyze Project Structure                              │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Agent explores:                                    │         │
+│  │                                                     │         │
+│  │ A. Configuration Files:                            │         │
+│  │    • pyproject.toml (Python)                       │         │
+│  │    • package.json (Node.js)                        │         │
+│  │    • Cargo.toml (Rust)                             │         │
+│  │    • pom.xml, build.gradle (Java)                  │         │
+│  │    • go.mod (Go)                                   │         │
+│  │                                                     │         │
+│  │ B. Project Layout:                                 │         │
+│  │    • Source directories (src/, lib/)               │         │
+│  │    • Test directories (tests/, test/)              │         │
+│  │    • Documentation (docs/, README.md)              │         │
+│  │    • Build artifacts (.gitignore patterns)         │         │
+│  │                                                     │         │
+│  │ C. Key Files:                                      │         │
+│  │    • README.md                                     │         │
+│  │    • CONTRIBUTING.md                               │         │
+│  │    • LICENSE                                       │         │
+│  │    • Existing AGENTS.md (if present)               │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Tools used: Glob, ReadFile, Grep                               │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 3: Understand Technology Stack                            │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Identify:                                          │         │
+│  │   • Programming language(s)                        │         │
+│  │   • Frameworks and libraries                       │         │
+│  │   • Build tools and task runners                   │         │
+│  │   • Testing frameworks                             │         │
+│  │   • Package manager                                │         │
+│  │   • Runtime environment                            │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Example findings:                                              │
+│    • Language: Python 3.12+                                     │
+│    • Framework: FastAPI, SQLAlchemy                             │
+│    • Build: Hatch, pytest                                       │
+│    • Package manager: uv                                        │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 4: Identify Build and Test Commands                       │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Extract from:                                      │         │
+│  │   • package.json scripts                           │         │
+│  │   • Makefile targets                               │         │
+│  │   • pyproject.toml scripts                         │         │
+│  │   • README.md instructions                         │         │
+│  │   • CI/CD config (.github/workflows/, .gitlab-ci)  │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Categorize commands:                                           │
+│    • Installation: npm install, pip install -e .                │
+│    • Build: npm run build, make build                           │
+│    • Test: pytest, npm test                                     │
+│    • Lint: ruff check, eslint                                   │
+│    • Format: black, prettier                                    │
+│    • Run: npm start, python -m app                              │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 5: Discover Development Conventions                       │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Analyze:                                           │         │
+│  │   • Code style (linter configs)                    │         │
+│  │   • Naming conventions (from code samples)         │         │
+│  │   • Architecture patterns (MVC, microservices)     │         │
+│  │   • Testing strategies (unit, integration, e2e)    │         │
+│  │   • Git workflow (branch naming, PR templates)     │         │
+│  │   • Documentation style                            │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 6: Compile AGENTS.md Content                              │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Popular sections (from init.md):                   │         │
+│  │                                                     │         │
+│  │ # Project Overview                                 │         │
+│  │   • Brief description                              │         │
+│  │   • Main purpose and features                      │         │
+│  │   • Architecture overview                          │         │
+│  │                                                     │         │
+│  │ # Build and Test Commands                          │         │
+│  │   • Setup: installation commands                   │         │
+│  │   • Build: compilation commands                    │         │
+│  │   • Test: testing commands                         │         │
+│  │   • Lint: linting/formatting commands              │         │
+│  │                                                     │         │
+│  │ # Code Style Guidelines                            │         │
+│  │   • Language conventions                           │         │
+│  │   • Formatting rules                               │         │
+│  │   • Naming conventions                             │         │
+│  │                                                     │         │
+│  │ # Testing Instructions                             │         │
+│  │   • Test structure and location                    │         │
+│  │   • How to run tests                               │         │
+│  │   • Coverage requirements                          │         │
+│  │                                                     │         │
+│  │ # Security Considerations                          │         │
+│  │   • Sensitive files (secrets, configs)             │         │
+│  │   • Security best practices for project            │         │
+│  │   • Known vulnerabilities or concerns              │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 7: Write or Update AGENTS.md                              │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Check if AGENTS.md exists                        │         │
+│  │ • If exists: Read and merge with new findings      │         │
+│  │ • If not: Create new file                          │         │
+│  │ • Write comprehensive documentation                │         │
+│  │ • Use language from project's documentation        │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Tool used: WriteFile                                           │
+│  Location: {project_root}/AGENTS.md                             │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 8: AGENTS.md Integrated into Future Sessions              │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ On next agent session:                             │         │
+│  │   • System prompt loads AGENTS.md                  │         │
+│  │   • Content substituted into ${KIMI_AGENTS_MD}     │         │
+│  │   • Agent has full project context                 │         │
+│  │                                                     │         │
+│  │ Agent can now:                                     │         │
+│  │   • Understand project structure                   │         │
+│  │   • Follow project conventions                     │         │
+│  │   • Use correct build/test commands                │         │
+│  │   • Respect security guidelines                    │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+                   ┌────────────────────────┐
+                   │  INITIALIZATION COMPLETE│
+                   └────────────────────────┘
+```
+
+**Example AGENTS.md Output:**
+
+```markdown
+# Project: Kimi CLI
+
+## Overview
+Kimi CLI is an interactive command-line AI assistant specializing in 
+software engineering tasks. Built with Python 3.12+, it provides an 
+agentic interface for code development, debugging, and project management.
+
+## Technology Stack
+- Language: Python 3.12+
+- Framework: Custom agent framework (kosong)
+- Build: Hatch
+- Testing: pytest
+- Package Manager: uv
+
+## Build and Test Commands
+
+### Setup
+```bash
+uv sync
+```
+
+### Testing
+```bash
+pytest tests/          # Run all tests
+pytest -v             # Verbose output
+pytest --cov          # With coverage
+```
+
+### Linting
+```bash
+ruff check src/       # Check linting
+ruff format src/      # Format code
+mypy src/             # Type checking
+```
+
+## Code Style Guidelines
+- Follow PEP 8 conventions
+- Use type hints for all functions
+- Maximum line length: 100 characters
+- Use async/await for I/O operations
+- Document complex functions with docstrings
+
+## Testing Instructions
+- Tests located in `tests/` directory
+- Use pytest fixtures for common setup
+- Mock external dependencies
+- Aim for >80% code coverage
+- Run full test suite before committing
+
+## Security Considerations
+- Never commit `.env` files
+- API keys stored in environment variables
+- Sensitive configs in `.kimi/` directory
+- Always validate user input in tools
+- Sanitize file paths to prevent traversal attacks
+```
+
+**Data Flow Summary:**
+
+1. **User** → Triggers initialization
+2. **Init Prompt** → Loaded and sent to agent
+3. **Agent** → Explores project with tools
+4. **Agent** → Analyzes structure, tech stack, commands
+5. **Agent** → Compiles AGENTS.md content
+6. **Agent** → Writes AGENTS.md file
+7. **System** → Loads AGENTS.md in future sessions
+8. **Agent** → Has project context automatically
+
+**Key Files:**
+- `src/kimi_cli/prompts/init.md`: Initialization prompt
+- `AGENTS.md`: Generated project documentation (in project root)
+- `src/kimi_cli/soul/agent.py`: AGENTS.md loading (line 93)
+
+---
+
+## Summary
+
+This documentation covers all major pipelines in the Kimi CLI agent system:
+
+1. **Main Agent Execution Loop**: Core request/response cycle
+2. **Subagent Spawning**: Parallel task execution with context isolation
+3. **Context Compaction**: Intelligent context size reduction
+4. **D-Mail Time Travel**: Context cleanup through checkpoint reverting
+5. **Tool Execution**: Function calling and result handling
+6. **Project Initialization**: Automated project documentation
+
+**Pipeline Interactions:**
+
+```
+User Request
+    │
+    ▼
+Main Agent Loop ─────────────┐
+    │                        │
+    ├─> Context Check        │
+    │   └─> [Pipeline #3]    │  Automatic
+    │       Compaction        │  triggers
+    │                         │
+    ├─> Execute Step          │
+    │   │                     │
+    │   ├─> Tool Calls        │
+    │   │   └─> [Pipeline #5] │
+    │   │       Tool Execution│
+    │   │       │              │
+    │   │       ├─> Task Tool  │
+    │   │       │   └─> [Pipeline #2]
+    │   │       │       Subagent
+    │   │       │
+    │   │       └─> SendDMail
+    │   │           └─> [Pipeline #4]
+    │   │               Time Travel
+    │   │
+    │   └─> Grow Context
+    │       └─> Next iteration
+    │
+    └─> Return to User
+```
+
+**Key Design Principles:**
+
+1. **Context Isolation**: Subagents don't pollute main context
+2. **Token Economy**: Compaction and D-Mail reduce token usage
+3. **Parallel Execution**: Multiple tools/subagents run concurrently
+4. **Error Recovery**: Retry logic, checkpoints, fallback strategies
+5. **User Transparency**: Wire events keep UI informed
+6. **Tool Extensibility**: Easy to add new tools
+7. **Project Awareness**: AGENTS.md provides custom context
+
+**Total Pipelines Documented: 6**
+
+All pipelines work together to create a powerful, efficient, and user-friendly AI coding assistant.
