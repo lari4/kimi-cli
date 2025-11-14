@@ -429,3 +429,278 @@ Main Agent
 - `src/kimi_cli/soul/kimisoul.py`: Soul creation and execution
 
 ---
+## 3. Context Compaction Pipeline
+
+**Purpose:** This pipeline compresses conversation context when it approaches the token limit. It intelligently reduces context size while preserving critical information like errors, solutions, and current task state.
+
+**Key Components:**
+- SimpleCompaction (compaction strategy)
+- Compaction Prompt Template (src/kimi_cli/prompts/compact.md)
+- LLM (for summarization)
+- Context (history management)
+
+**Trigger Condition:**
+```
+IF: context.token_count + RESERVED_TOKENS >= llm.max_context_size
+THEN: Run compaction
+WHERE: RESERVED_TOKENS = 50,000
+```
+
+**Pipeline Flow:**
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  TRIGGER: Context Size Check (in agent loop)                    │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Before each step:                                  │         │
+│  │   current_tokens = context.token_count             │         │
+│  │   max_tokens = llm.max_context_size                │         │
+│  │   reserved = 50,000                                │         │
+│  │                                                     │         │
+│  │   IF current_tokens + reserved >= max_tokens:      │         │
+│  │     → Trigger compaction                           │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Wire event: CompactionBegin() sent to UI                       │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 1: Load Compaction Prompt Template                        │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Load from: src/kimi_cli/prompts/compact.md      │         │
+│  │ • Template uses string.Template substitution       │         │
+│  │ • Single variable: ${CONTEXT}                      │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Prompt from: src/kimi_cli/prompts/compact.md                   │
+│  Key instruction: "compact coding conversation context"         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 2: Prepare Context for Compaction                         │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Get full conversation history                    │         │
+│  │ • Convert to text representation                   │         │
+│  │ • Substitute into ${CONTEXT} variable              │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  History includes:                                              │
+│    • All user messages                                          │
+│    • All assistant messages                                     │
+│    • All tool call/result messages                              │
+│    • System messages (if any)                                   │
+│                                                                  │
+│  Format: Sequential message dump                                │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 3: Call LLM for Compaction                                │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ LLM Call Configuration:                            │         │
+│  │   system_prompt: "You are a helpful assistant     │         │
+│  │                   that compacts conversation       │         │
+│  │                   context."                        │         │
+│  │   tools: [] (no tools available)                   │         │
+│  │   history: [compact_message]                       │         │
+│  │                                                     │         │
+│  │ Retry logic:                                       │         │
+│  │   • Exponential backoff: 0.3s to 5s                │         │
+│  │   • Max retries: max_retries_per_step              │         │
+│  │   • Retry on network/timeout errors                │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  System prompt: Simple, from compaction.py line 80              │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 4: LLM Processes with Compression Rules                   │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Compression Priorities (from compact.md):          │         │
+│  │   1. Current Task State (what's happening NOW)     │         │
+│  │   2. Errors & Solutions (all encountered)          │         │
+│  │   3. Code Evolution (final versions only)          │         │
+│  │   4. System Context (project structure, deps)      │         │
+│  │   5. Design Decisions (architectural choices)      │         │
+│  │   6. TODO Items (unfinished tasks)                 │         │
+│  │                                                     │         │
+│  │ Compression Rules:                                 │         │
+│  │   KEEP: Errors, solutions, current task            │         │
+│  │   MERGE: Similar discussions → single summary      │         │
+│  │   REMOVE: Redundant explanations, failed attempts  │         │
+│  │   CONDENSE: Code > 20 lines → signature + logic    │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 5: LLM Returns Structured Output                          │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Required XML structure (from compact.md):          │         │
+│  │                                                     │         │
+│  │ <current_focus>                                    │         │
+│  │   What we're working on now                        │         │
+│  │ </current_focus>                                   │         │
+│  │                                                     │         │
+│  │ <environment>                                      │         │
+│  │   - Key setup/config points                        │         │
+│  │ </environment>                                     │         │
+│  │                                                     │         │
+│  │ <completed_tasks>                                  │         │
+│  │   - Task: Brief outcome                            │         │
+│  │ </completed_tasks>                                 │         │
+│  │                                                     │         │
+│  │ <active_issues>                                    │         │
+│  │   - Issue: Status/Next steps                       │         │
+│  │ </active_issues>                                   │         │
+│  │                                                     │         │
+│  │ <code_state>                                       │         │
+│  │   <file>filename                                   │         │
+│  │     Summary, Key elements, Latest version          │         │
+│  │   </file>                                          │         │
+│  │ </code_state>                                      │         │
+│  │                                                     │         │
+│  │ <important_context>                                │         │
+│  │   - Any crucial info not covered above             │         │
+│  │ </important_context>                               │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 6: Parse Compacted Context                                │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Extract text content from LLM response           │         │
+│  │ • Parse XML structure                              │         │
+│  │ • Validate all required sections present           │         │
+│  │ • Handle parsing errors gracefully                 │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Result: Structured compacted context                           │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 7: Replace Context History                                │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Context replacement strategy:                      │         │
+│  │   1. Create new message with compacted content     │         │
+│  │   2. Clear old conversation history                │         │
+│  │   3. Set new history to [compacted_message]        │         │
+│  │   4. Reset token count                             │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  New history format:                                            │
+│    [ Message(role="user", content="<compacted_xml>") ]          │
+│                                                                  │
+│  This single message contains all essential information!        │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 8: Verify & Continue                                      │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Verify new token count < old token count         │         │
+│  │ • Log compaction statistics:                       │         │
+│  │   - Old token count                                │         │
+│  │   - New token count                                │         │
+│  │   - Compression ratio                              │         │
+│  │ • Send CompactionEnd() to wire                     │         │
+│  │ • Continue agent loop normally                     │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Agent Continues with Compacted Context                         │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Next LLM call uses compacted history             │         │
+│  │ • Agent retains essential information              │         │
+│  │ • Can continue working on task                     │         │
+│  │ • New messages append to compacted history         │         │
+│  └────────────────────────────────────────────────────┘         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+                   ┌─────────────────────┐
+                   │  COMPACTION COMPLETE│
+                   └─────────────────────┘
+```
+
+**Before & After Example:**
+
+```
+BEFORE COMPACTION (e.g., 120,000 tokens):
+┌──────────────────────────────────────────┐
+│ User: "Fix the login bug"                │
+│ Assistant: "Let me check the auth code"  │
+│ <reads 5 files, 10,000 lines>           │
+│ Assistant: "Found it, let me try fix 1"  │
+│ <error output>                           │
+│ Assistant: "That didn't work, try fix 2" │
+│ <error output>                           │
+│ Assistant: "That didn't work, try fix 3" │
+│ <error output>                           │
+│ Assistant: "Found the solution!"         │
+│ <writes correct code>                    │
+│ <test output showing success>            │
+└──────────────────────────────────────────┘
+
+AFTER COMPACTION (e.g., 15,000 tokens):
+┌──────────────────────────────────────────┐
+│ <current_focus>                          │
+│ Fixed login authentication bug           │
+│ </current_focus>                         │
+│                                          │
+│ <environment>                            │
+│ - Auth system uses JWT tokens            │
+│ - Code in src/auth/login.py              │
+│ </environment>                           │
+│                                          │
+│ <completed_tasks>                        │
+│ - Fixed token validation: was checking   │
+│   wrong field, now checks 'exp' field    │
+│ </completed_tasks>                       │
+│                                          │
+│ <code_state>                             │
+│ <file>src/auth/login.py                  │
+│ Key change: Line 45, token validation    │
+│ Latest: if token.exp > now: ...          │
+│ </file>                                  │
+│ </code_state>                            │
+└──────────────────────────────────────────┘
+```
+
+**Compaction Effectiveness:**
+
+- **Typical Compression**: 70-90% token reduction
+- **Preserved Information**: All critical decisions, final code, current state
+- **Lost Information**: Failed attempts (with lessons learned), verbose explanations
+- **Trade-off**: Context clarity vs token economy
+
+**Key Characteristics:**
+
+1. **Automatic**: Triggered by token limit, no manual intervention
+2. **Intelligent**: Uses LLM to understand and preserve important parts
+3. **Structured**: Output format ensures all key sections included
+4. **Transparent**: UI shows CompactionBegin/End events
+5. **Lossy**: Some detail lost, but essential info preserved
+
+**Data Flow Summary:**
+
+1. **Full Context** → Compaction prompt template
+2. **Prompt + Context** → LLM
+3. **LLM** → Structured XML output
+4. **Structured Output** → Parsed compacted context
+5. **Compacted Context** → Replaces full history
+6. **Agent** → Continues with smaller context
+
+**Key Files:**
+- `src/kimi_cli/soul/compaction.py`: Compaction implementation
+- `src/kimi_cli/prompts/compact.md`: Compaction prompt template
+- `src/kimi_cli/soul/kimisoul.py`: Trigger logic (lines 176-183)
+
+---
