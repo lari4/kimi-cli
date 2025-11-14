@@ -561,3 +561,455 @@ A powerful search tool based-on ripgrep.
 ```
 
 ---
+## Shell Operations Tools
+
+### 12. Bash Tool (Linux/Mac)
+
+**Location:** `src/kimi_cli/tools/bash/bash.md`
+
+**Purpose:** This prompt provides instructions for the Bash tool, which allows the agent to execute shell commands in Unix-like environments. It includes comprehensive safety guidelines, efficiency tips, and available command categories.
+
+**Key Features:**
+- Fresh shell environment for each call
+- Support for command chaining and piping
+- Timeout configuration for long-running commands
+- Comprehensive command availability
+
+**Safety Guidelines:**
+- No state preservation between calls
+- Avoid accessing files outside working directory
+- Never use superuser privileges without permission
+- Avoid interactive or infinite-running commands
+
+**Efficiency Guidelines:**
+- Chain related commands with &&, ;, ||
+- Use pipes and redirections
+- Quote paths with spaces
+- Use control flow structures (if, for, while)
+
+**Use Cases:**
+- File system exploration and manipulation
+- Running build scripts and tests
+- Package management
+- System information gathering
+- Network operations
+
+**Prompt:**
+
+```markdown
+Execute a shell command. Use this tool to explore the filesystem, edit files, run scripts, get system information, etc.
+
+**Output:**
+The stdout and stderr will be combined and returned as a string. The output may be truncated if it is too long. If the command failed, the exit code will be provided in a system tag.
+
+**Guidelines for safety and security:**
+- Each shell tool call will be executed in a fresh shell environment. The shell variables, current working directory changes, and the shell history is not preserved between calls.
+- The tool call will return after the command is finished. You shall not use this tool to execute an interactive command or a command that may run forever. For possibly long-running commands, you shall set `timeout` argument to a reasonable value.
+- Avoid using `..` to access files or directories outside of the working directory.
+- Avoid modifying files outside of the working directory unless explicitly instructed to do so.
+- Never run commands that require superuser privileges unless explicitly instructed to do so.
+
+**Guidelines for efficiency:**
+- For multiple related commands, use `&&` to chain them in a single call, e.g. `cd /path && ls -la`
+- Use `;` to run commands sequentially regardless of success/failure
+- Use `||` for conditional execution (run second command only if first fails)
+- Use pipe operations (`|`) and redirections (`>`, `>>`) to chain input and output between commands
+- Always quote file paths containing spaces with double quotes (e.g., cd "/path with spaces/")
+- Use `if`, `case`, `for`, `while` control flows to execute complex logic in a single call.
+- Verify directory structure before create/edit/delete files or directories to reduce the risk of failure.
+
+**Commands available:**
+- Shell environment: cd, pwd, export, unset, env
+- File system operations: ls, find, mkdir, rm, cp, mv, touch, chmod, chown
+- File viewing/editing: cat, grep, head, tail, diff, patch
+- Text processing: awk, sed, sort, uniq, wc
+- System information/operations: ps, kill, top, df, free, uname, whoami, id, date
+- Package management: pip, uv, npm, yarn, bun, cargo
+- Network operations: curl, wget, ping, telnet, ssh
+- Archive operations: tar, zip, unzip
+- Other: Other commands available in the shell environment. Check the existence of a command by running `which <command>` before using it.
+```
+
+---
+
+### 13. CMD Tool (Windows)
+
+**Location:** `src/kimi_cli/tools/bash/cmd.md`
+
+**Purpose:** This prompt provides instructions for the CMD tool, which allows the agent to execute Windows Command Prompt commands. It includes Windows-specific guidelines and command availability.
+
+**Key Features:**
+- Fresh cmd.exe session for each call
+- Windows-specific path and command handling
+- Support for PowerShell integration
+- Command chaining and redirection
+
+**Windows-Specific Tips:**
+- Use `cd /d "<path>"` to switch drives
+- Quote paths with spaces
+- Escape special characters with ^
+- Prefer non-interactive file editing
+- Accept forward slashes in paths
+
+**Use Cases:**
+- Windows file system operations
+- Running Windows scripts
+- System information gathering
+- Package management on Windows
+
+**Prompt:**
+
+```markdown
+Execute a Windows Command Prompt (`cmd.exe`) command. Use this tool to explore the filesystem, inspect or edit files, run Windows scripts, collect system information, etc., whenever the agent is running on Windows.
+
+Note that you are running on Windows, so make sure to use Windows commands, paths, and conventions.
+
+**Output:**
+The stdout and stderr streams are combined and returned as a single string. Extremely long output may be truncated. When a command fails, the exit code is provided in a system tag.
+
+**Guidelines for safety and security:**
+- Every tool call starts a fresh `cmd.exe` session. Environment variables, `cd` changes, and command history do not persist between calls.
+- Do not launch interactive programs or anything that is expected to block indefinitely; ensure each command finishes promptly. Provide a `timeout` argument for potentially long runs.
+- Avoid using `..` to leave the working directory, and never touch files outside that directory unless explicitly instructed.
+- Never attempt commands that require elevated (Administrator) privileges unless explicitly authorized.
+
+**Windows-specific tips:**
+- Use `cd /d "<path>"` when you must switch drives and directories in one command.
+- Quote any path containing spaces with double quotes. Escape special characters such as `&`, `|`, `>`, and `<` with `^` when needed.
+- Prefer non-interactive file editing techniques such as `type`, `more`, `copy`, `powershell -Command "Get-Content"`, or `python - <<'PY' ... PY`.
+- Convert forward slashes to backslashes only when a command explicitly requires it; most tooling on Windows accepts `/` as well.
+
+**Guidelines for efficiency:**
+- Chain related commands with `&&` (stop on failure) or `&` (always continue); use `||` to run a fallback after a failure.
+- Redirect or pipe output with `>`, `>>`, `|`, and leverage `for /f`, `if`, and `set` to build richer one-liners instead of multiple tool calls.
+- Reuse built-in utilities (e.g., `findstr`, `where`, `powershell`) to filter, transform, or locate data in a single invocation.
+
+**Commands available:**
+- Shell environment: `cd`, `dir`, `set`, `setlocal`, `echo`, `call`, `where`
+- File operations: `type`, `copy`, `move`, `del`, `erase`, `mkdir`, `rmdir`, `attrib`, `mklink`
+- Text/search: `find`, `findstr`, `more`, `sort`, `powershell -Command "Get-Content"`
+- System info: `ver`, `systeminfo`, `tasklist`, `wmic`, `hostname`
+- Archives/scripts: `tar`, `powershell -Command "Compress-Archive"`, `powershell`, `python`, `node`
+- Other: Any other binaries available on the system PATH; run `where <command>` first if unsure.
+```
+
+---
+
+## Task Management Tools
+
+### 14. Task Tool (Subagent Spawning)
+
+**Location:** `src/kimi_cli/tools/task/task.md`
+
+**Purpose:** This prompt provides instructions for the Task tool, which allows the agent to spawn subagents for specific tasks. It emphasizes context isolation and parallel multi-tasking as key benefits.
+
+**Key Features:**
+- Context isolation for focused work
+- Parallel multi-tasking capabilities
+- Fresh context for subagents
+- Multiple specialized subagent types
+
+**Template Variables:**
+- `${SUBAGENTS_MD}` - List of available subagents with descriptions
+
+**When to Use:**
+- Need to isolate cluttering work from main context
+- Multiple independent tasks can run in parallel
+- Need to gather specific information from web
+- Working on different modules independently
+
+**When NOT to Use:**
+- Directly forwarding user prompt
+- Simple todo items that don't need isolation
+- Tasks where user needs to see the process
+
+**Use Cases:**
+- Fixing code errors with detailed debugging
+- Searching web for specific information
+- Working on multiple independent modules
+- Analyzing large codebases in parallel
+
+**Prompt:**
+
+```markdown
+Spawn a subagent to perform a specific task. Subagent will be spawned with a fresh context without any history of yours.
+
+**Context Isolation**
+
+Context isolation is one of the key benefits of using subagents. By delegating tasks to subagents, you can keep your main context clean and focused on the main goal requested by the user.
+
+Here are some scenarios you may want this tool for context isolation:
+
+- You wrote some code and it did not work as expected. In this case you can spawn a subagent to fix the code, asking the subagent to return how it is fixed. This can potentially benefit because the detailed process of fixing the code may not be relevant to your main goal, and may clutter your context.
+- When you need some latest knowledge of a specific library, framework or technology to proceed with your task, you can spawn a subagent to search on the internet for the needed information and return to you the gathered relevant information, for example code examples, API references, etc. This can avoid ton of irrelevant search results in your own context.
+
+DO NOT directly forward the user prompt to Task tool. DO NOT simply spawn Task tool for each todo item. This will cause the user confused because the user cannot see what the subagent do. Only you can see the response from the subagent. So, only spawn subagents for very specific and narrow tasks like fixing a compilation error, or searching for a specific solution.
+
+**Parallel Multi-Tasking**
+
+Parallel multi-tasking is another key benefit of this tool. When the user request involves multiple subtasks that are independent of each other, you can use Task tool multiple times in a single response to let subagents work in parallel for you.
+
+Examples:
+
+- User requests to code, refactor or fix multiple modules/files in a project, and they can be tested independently. In this case you can spawn multiple subagents each working on a different module/file.
+- When you need to analyze a huge codebase (> hundreds of thousands of lines), you can spawn multiple subagents each exploring on a different part of the codebase and gather the summarized results.
+- When you need to search the web for multiple queries, you can spawn multiple subagents for better efficiency.
+
+**Available Subagents:**
+
+${SUBAGENTS_MD}
+```
+
+---
+
+### 15. SetTodoList Tool
+
+**Location:** `src/kimi_cli/tools/todo/set_todo_list.md`
+
+**Purpose:** This prompt provides instructions for the SetTodoList tool, which allows the agent to manage a todo list for tracking progress on multi-step tasks. It includes clear guidance on when to use and when not to use the tool.
+
+**Key Features:**
+- Break down complex tasks into subtasks
+- Track progress on multiple tasks
+- Update status as work progresses
+- Self-encouragement mechanism
+
+**When to Use:**
+- Task involves multiple subtasks/milestones
+- Multiple tasks given in single request
+- Need to track progress over time
+
+**When NOT to Use:**
+- User asks a simple question
+- Task takes only a few steps
+- Task is very specific with clear instructions
+- Steps are too granular
+
+**Use Cases:**
+- Complex feature implementations
+- Multiple bug fixes
+- Refactoring projects
+- Multi-file changes
+
+**Prompt:**
+
+```markdown
+Update the whole todo list.
+
+Todo list is a simple yet powerful tool to help you get things done. You typically want to use this tool when the given task involves multiple subtasks/milestones, or, multiple tasks are given in a single request. This tool can help you to break down the task and track the progress.
+
+This is the only todo list tool available to you. That said, each time you want to operate on the todo list, you need to update the whole. Make sure to maintain the todo items and their statuses properly.
+
+Once you finished a subtask/milestone, remember to update the todo list to reflect the progress. Also, you can give yourself a self-encouragement to keep you motivated.
+
+Abusing this tool to track too small steps will just waste your time and make your context messy. For example, here are some cases you should not use this tool:
+
+- When the user just simply ask you a question. E.g. "What language and framework is used in the project?", "What is the best practice for x?"
+- When it only takes a few steps/tool calls to complete the task. E.g. "Fix the unit test function 'test_xxx'", "Refactor the function 'xxx' to make it more solid."
+- When the user prompt is very specific and the only thing you need to do is brainlessly following the instructions. E.g. "Replace xxx to yyy in the file zzz", "Create a file xxx with content yyy."
+
+However, do not get stuck in a rut. Be flexible. Sometimes, you may try to use todo list at first, then realize the task is too simple and you can simply stop using it; or, sometimes, you may realize the task is complex after a few steps and then you can start using todo list to break it down.
+```
+
+---
+
+### 16. Think Tool
+
+**Location:** `src/kimi_cli/tools/think/think.md`
+
+**Purpose:** This prompt provides instructions for the Think tool, which allows the agent to explicitly record thoughts and reasoning without taking actions. Useful for complex reasoning or maintaining cache memory.
+
+**Key Features:**
+- No side effects (read-only)
+- Appends thoughts to log
+- Useful for complex reasoning
+- Helps maintain context
+
+**Use Cases:**
+- Complex reasoning processes
+- Planning before execution
+- Analyzing trade-offs
+- Recording intermediate thoughts
+
+**Prompt:**
+
+```markdown
+Use the tool to think about something. It will not obtain new information or change the database, but just append the thought to the log. Use it when complex reasoning or some cache memory is needed.
+```
+
+---
+
+## Web Operations Tools
+
+### 17. SearchWeb Tool
+
+**Location:** `src/kimi_cli/tools/web/search.md`
+
+**Purpose:** This prompt provides instructions for the SearchWeb tool, which allows the agent to search the internet for latest information including news, documents, and technical resources.
+
+**Key Features:**
+- Search for latest information
+- Access to current web content
+- Multiple result types
+
+**Use Cases:**
+- Finding latest documentation
+- Searching for release notes
+- Looking up technical articles
+- Finding code examples online
+- Researching current best practices
+
+**Prompt:**
+
+```markdown
+WebSearch tool allows you to search on the internet to get latest information, including news, documents, release notes, blog posts, papers, etc.
+```
+
+---
+
+### 18. FetchURL Tool
+
+**Location:** `src/kimi_cli/tools/web/fetch.md`
+
+**Purpose:** This prompt provides instructions for the FetchURL tool, which allows the agent to fetch and extract main text content from web pages.
+
+**Key Features:**
+- Fetch content from URLs
+- Extract main text content
+- Process HTML to readable text
+
+**Use Cases:**
+- Reading documentation pages
+- Accessing specific articles
+- Fetching API references
+- Reading blog posts
+- Accessing online guides
+
+**Prompt:**
+
+```markdown
+Fetch a web page from a URL and extract main text content from it.
+```
+
+---
+
+## Special Tools
+
+### 19. SendDMail Tool (Time Travel / Context Revert)
+
+**Location:** `src/kimi_cli/tools/dmail/dmail.md`
+
+**Purpose:** This prompt provides instructions for the SendDMail tool, which allows the agent to "time travel" by reverting context to a previous checkpoint. This is a reference to the D-Mail system from the anime Steins;Gate.
+
+**Key Features:**
+- Context reverting to checkpoints
+- Send messages to past self
+- Remove irrelevant context clutter
+- Preserve useful information
+
+**When to Use:**
+- Read large file but most content irrelevant
+- Web search yielded too many irrelevant results
+- Code fix process was messy but solution is clean
+- Need to retry with different approach
+
+**Important Notes:**
+- Don't explain much to user (they don't see the time travel)
+- Explain clearly to your past self
+- Include all useful information learned
+- Mention any files changed
+
+**Use Cases:**
+- Reducing context size after large file reads
+- Cleaning up after messy debugging sessions
+- Retrying web searches with better queries
+- Removing irrelevant exploration paths
+
+**Prompt:**
+
+```markdown
+Send a message to the past, just like sending a D-Mail in Steins;Gate.
+
+You can see some `user` messages with `CHECKPOINT {checkpoint_id}` wrapped in `<system>` tags in the context. When you need to send a DMail, select one of the checkpoint IDs in these messages as the destination checkpoint ID.
+
+When a DMail is sent, the system will revert the current context to the specified checkpoint. After reverting, you will no longer see any messages which you can currently see after that checkpoint. The message in the DMail will be appended to the end of the context. So, next time you will see all the messages before the checkpoint, plus the message in the DMail. You must make it very clear in the DMail message, tell your past self what you have done/changed, what you have learned and any other information that may be useful.
+
+When sending a DMail, DO NOT do much explanation to the user. The user do not care about this. Just explain to your past self.
+
+Here are some typical scenarios you may want to send a DMail:
+
+- You read a file, found it very large and most of the content is not relevant to the current task. In this case you can send a DMail to the checkpoint before you read the file and give your past self only the useful part.
+- You searched the web, found the result very large.
+  - If you got what you need, you may send a DMail to the checkpoint before you searched the web and give your past self the useful part.
+  - If you did not get what you need, you may send a DMail to tell your past self to try another query.
+- You wrote some code and it did not work as expected. You spent many struggling steps to fix it but the process is not relevant to the ultimate goal. In this case you can send a DMail to the checkpoint before you wrote the code and give your past self the fixed version of the code and tell yourself no need to write it again because you already wrote to the filesystem.
+```
+
+---
+
+## Inline Prompts
+
+These are prompts embedded directly in the Python code rather than in separate markdown files.
+
+### 20. Subagent Continuation Prompt
+
+**Location:** `src/kimi_cli/tools/task/__init__.py` (lines 25-32)
+
+**Purpose:** This inline prompt is used when a subagent's initial response is too brief. It asks the subagent to provide a more comprehensive summary with technical details, code examples, and important findings.
+
+**Use Cases:**
+- When subagent response lacks detail
+- Need more comprehensive summary
+- Missing technical specifics
+- Incomplete code examples
+
+**Prompt:**
+
+```python
+CONTINUE_PROMPT = """
+Your previous response was too brief. Please provide a more comprehensive summary that includes:
+
+1. Specific technical details and implementations
+2. Complete code examples if relevant
+3. Detailed findings and analysis
+4. All important information that should be aware of by the caller
+""".strip()
+```
+
+---
+
+### 21. Context Compaction System Prompt
+
+**Location:** `src/kimi_cli/soul/compaction.py` (line 80)
+
+**Purpose:** This inline system prompt is used during context compaction operations. It's a simple prompt that establishes the agent's role as a conversation context compaction assistant.
+
+**Use Cases:**
+- During automatic context compaction
+- When conversation history becomes too large
+- Before applying compression prompts
+
+**Prompt:**
+
+```python
+system_prompt = "You are a helpful assistant that compacts conversation context."
+```
+
+---
+
+## Summary
+
+This documentation covers all AI prompts used in the Kimi CLI application:
+
+- **Core System Prompts (3):** Main agent behavior, subagent extensions, configuration
+- **Workflow Prompts (2):** Project initialization, context compaction
+- **File Operations Tools (6):** Read, Write, Replace, Patch, Glob, Grep
+- **Shell Operations Tools (2):** Bash (Unix), CMD (Windows)
+- **Task Management Tools (3):** Task spawning, Todo list, Think tool
+- **Web Operations Tools (2):** Web search, URL fetching
+- **Special Tools (1):** D-Mail (context reverting)
+- **Inline Prompts (2):** Subagent continuation, compaction system
+
+**Total: 21 distinct prompts**
+
+These prompts work together to create a comprehensive AI-powered CLI assistant capable of handling complex software engineering tasks with context awareness, parallel processing, and efficient resource management.
