@@ -208,3 +208,224 @@ This document provides comprehensive diagrams and explanations of all agent work
 - `src/kimi_cli/soul/context.py`: Context management
 
 ---
+## 2. Subagent Spawning Pipeline
+
+**Purpose:** This pipeline handles the spawning of specialized subagents to perform isolated tasks. Subagents run with their own context and return summarized results to the main agent, enabling context isolation and parallel multi-tasking.
+
+**Key Components:**
+- Task Tool (spawns subagents)
+- Subagent Agent (specialized configuration)
+- Separate Context (isolated history)
+- Wire communication (event passing)
+
+**Pipeline Flow:**
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│         MAIN AGENT: Tool Call                                   │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Task Tool invoked with parameters:                 │         │
+│  │   • description: "3-5 word task summary"           │         │
+│  │   • subagent_name: "coder" (or other)              │         │
+│  │   • prompt: "Detailed task for subagent"           │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Prompt from: src/kimi_cli/tools/task/task.md                   │
+│  Template Variable: ${SUBAGENTS_MD} (list of available)         │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 1: Load Subagent Configuration                            │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Wait for subagent loading (if not already)       │         │
+│  │ • Lookup subagent_name in loaded subagents         │         │
+│  │ • If not found: Return ToolError                   │         │
+│  │ • Retrieve subagent Agent object                   │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Subagent loaded from: agent_spec.subagents[name].path          │
+│  Default subagent: src/kimi_cli/agents/default/sub.yaml         │
+│                                                                  │
+│  Subagent modifications:                                        │
+│    • Extends main agent.yaml configuration                      │
+│    • Adds ROLE_ADDITIONAL system prompt argument:              │
+│      "You are now running as a subagent..."                     │
+│    • Excludes tools: Task, SendDMail, SetTodoList              │
+│    • No nested subagents allowed                                │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 2: Create Isolated Context                                │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Generate unique history file path:               │         │
+│  │   {main_history}_sub_001.json (auto-increment)     │         │
+│  │ • Create new Context with file backend             │         │
+│  │ • Context starts EMPTY (no main agent history)     │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  This ensures complete context isolation!                       │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 3: Create Subagent Soul                                   │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Instantiate KimiSoul with:                       │         │
+│  │   - Subagent Agent (modified system prompt)        │         │
+│  │   - Same Runtime as main agent (shared LLM)        │         │
+│  │   - New isolated Context                           │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Subagent system prompt includes:                               │
+│    • All main agent guidelines                                  │
+│    • Additional role: "running as subagent"                     │
+│    • Requirement: "provide comprehensive summary"               │
+│    • Must mention modified files                                │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 4: Setup Wire Communication                               │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Wire bridges subagent → main agent:                │         │
+│  │                                                     │         │
+│  │ Subagent events wrapped in SubagentEvent:          │         │
+│  │   • task_tool_call_id: Links to main agent call   │         │
+│  │   • event: Actual subagent message/event           │         │
+│  │                                                     │         │
+│  │ Special handling:                                  │         │
+│  │   • ApprovalRequest: Forwarded directly to main    │         │
+│  │   • All others: Wrapped in SubagentEvent           │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  This allows UI to display subagent progress!                   │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 5: Run Subagent                                           │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Call run_soul(soul, prompt, ui_loop, event)      │         │
+│  │ • Subagent executes its own agent loop             │         │
+│  │ • Subagent has access to most tools:               │         │
+│  │   ✓ ReadFile, WriteFile, StrReplaceFile, etc.     │         │
+│  │   ✓ Bash, Glob, Grep                               │         │
+│  │   ✓ SearchWeb, FetchURL                            │         │
+│  │   ✗ Task (no nested subagents)                     │         │
+│  │   ✗ SendDMail (no time travel)                     │         │
+│  │   ✗ SetTodoList (no todo management)               │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Subagent follows same agent loop as main (see Pipeline #1)    │
+│  but with isolated context and restricted tools                 │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 6: Collect Subagent Response                              │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ After subagent finishes:                           │         │
+│  │ • Get last assistant message from subagent context │         │
+│  │ • Check if response is too brief                   │         │
+│  │ • If brief: Send continuation prompt               │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Continuation Prompt (CONTINUE_PROMPT):                         │
+│    "Your previous response was too brief.                       │
+│     Please provide a more comprehensive summary..."             │
+│                                                                  │
+│  Continuation logic:                                            │
+│    • Check response length vs threshold                         │
+│    • Max continuation attempts: 1                               │
+│    • Append continuation prompt to subagent context             │
+│    • Run one more step                                          │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 7: Extract Summary & Return                               │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ • Extract final message content from subagent      │         │
+│  │ • Validate it's not empty                          │         │
+│  │ • Return as ToolSuccess or ToolError               │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  ToolSuccess contains:                                          │
+│    • Subagent's comprehensive summary                           │
+│    • List of modified files (if mentioned)                      │
+│    • Technical details and findings                             │
+│    • Code examples (if relevant)                                │
+│                                                                  │
+│  ToolError cases:                                               │
+│    • Subagent not found                                         │
+│    • MaxStepsReached (task too complex)                         │
+│    • Subagent failed to run properly                            │
+│    • Empty response after continuation                          │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  STEP 8: Main Agent Receives Result                             │
+│  ┌────────────────────────────────────────────────────┐         │
+│  │ Main agent gets ToolResult:                        │         │
+│  │ • Sees only the final summary (not full history)   │         │
+│  │ • Context NOT polluted with subagent details       │         │
+│  │ • Can use summary to continue main task            │         │
+│  └────────────────────────────────────────────────────┘         │
+│                                                                  │
+│  Main agent can now:                                            │
+│    • Make decisions based on summary                            │
+│    • Spawn more subagents in parallel                           │
+│    • Continue with main task                                    │
+└───────────────────────────┬─────────────────────────────────────┘
+                            │
+                            ▼
+                   ┌─────────────────┐
+                   │  TASK COMPLETED │
+                   └─────────────────┘
+```
+
+**Parallel Multi-Tasking:**
+
+```
+Main Agent
+    │
+    ├─> Task("Subagent 1", "Fix module A") ─┐
+    │                                        │
+    ├─> Task("Subagent 2", "Fix module B") ─┼─> Run in parallel
+    │                                        │
+    └─> Task("Subagent 3", "Fix module C") ─┘
+                                             │
+                                             ▼
+                        All results collected in single tool_results
+                                             │
+                                             ▼
+                        Main Agent receives all summaries
+                                             │
+                                             ▼
+                        Main Agent continues with aggregated info
+```
+
+**Context Isolation Benefits:**
+
+1. **Clean Main Context**: Debugging details stay in subagent context
+2. **Parallel Execution**: Multiple subagents can run simultaneously
+3. **Focused Work**: Each subagent has single, narrow task
+4. **Summary Only**: Main agent only sees what matters
+
+**Data Flow Summary:**
+
+1. **Main Agent** → Task tool call (description, subagent_name, prompt)
+2. **Task Tool** → Load subagent config, create isolated context
+3. **Subagent** → Execute task with own agent loop
+4. **Subagent** → Return comprehensive summary
+5. **Main Agent** → Receive summary, continue main task
+
+**Key Files:**
+- `src/kimi_cli/tools/task/__init__.py`: Task tool implementation
+- `src/kimi_cli/agents/default/sub.yaml`: Subagent configuration
+- `src/kimi_cli/soul/kimisoul.py`: Soul creation and execution
+
+---
