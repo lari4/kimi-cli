@@ -342,3 +342,222 @@ ${CONTEXT}
 ```
 
 ---
+
+## File Operations Tools
+
+### 6. ReadFile Tool
+
+**Location:** `src/kimi_cli/tools/file/read.md`
+
+**Purpose:** This prompt provides instructions for the ReadFile tool, which allows the agent to read content from text files. It includes guidelines for efficient reading, handling large files, and understanding limitations.
+
+**Key Features:**
+- Read files with line numbers (cat -n format)
+- Support for partial file reading with offset and limit
+- Automatic line truncation for very long lines
+- Parallel reading capability for multiple files
+- Error handling for non-existent or invalid paths
+
+**Template Variables:**
+- `${MAX_LINES}` - Maximum number of lines that can be read at once
+- `${MAX_LINE_LENGTH}` - Maximum length of a single line before truncation
+
+**Use Cases:**
+- Reading source code files
+- Examining configuration files
+- Reviewing log files (with partial reading)
+- Reading multiple files in parallel for efficiency
+
+**Prompt:**
+
+```markdown
+Read content from a file.
+
+**Tips:**
+- Make sure you follow the description of each tool parameter.
+- A `<system>` tag will be given before the read file content.
+- Content will be returned with a line number before each line like `cat -n` format.
+- Use `line_offset` and `n_lines` parameters when you only need to read a part of the file.
+- The maximum number of lines that can be read at once is ${MAX_LINES}.
+- Any lines longer than ${MAX_LINE_LENGTH} characters will be truncated, ending with "...".
+- The system will notify you when there is any limitation hit when reading the file.
+- This tool is a tool that you typically want to use in parallel. Always read multiple files in one response when possible.
+- This tool can only read text files. To list directories, you must use the Glob tool or `ls` command via the Bash tool. To read other file types, use appropriate commands via the Bash tool.
+- If the file doesn't exist or path is invalid, an error will be returned.
+- If you want to search for a certain content/pattern, prefer Grep tool over ReadFile.
+```
+
+---
+
+### 7. WriteFile Tool
+
+**Location:** `src/kimi_cli/tools/file/write.md`
+
+**Purpose:** This prompt provides instructions for the WriteFile tool, which allows the agent to write content to files. It supports both overwriting existing files and appending to them, with special guidance for handling large content.
+
+**Key Features:**
+- Support for overwrite and append modes
+- Guidance for writing large files in chunks
+- Safety warnings about data loss
+
+**Use Cases:**
+- Creating new files
+- Overwriting existing files
+- Appending to existing files
+- Writing large files in multiple chunks
+
+**Prompt:**
+
+```markdown
+Write content to a file.
+
+**Tips:**
+- When `mode` is not specified, it defaults to `overwrite`. Always write with caution.
+- When the content to write is too long (e.g. > 100 lines), use this tool multiple times instead of a single call. Use `overwrite` mode at the first time, then use `append` mode after the first write.
+```
+
+---
+
+### 8. StrReplaceFile Tool
+
+**Location:** `src/kimi_cli/tools/file/replace.md`
+
+**Purpose:** This prompt provides instructions for the StrReplaceFile tool, which allows the agent to perform string replacement operations in files. This is the preferred method for making targeted edits to existing files.
+
+**Key Features:**
+- String-based replacement (not regex)
+- Support for multi-line strings
+- Single or batch edit operations
+- Safer than full file rewrites
+
+**Use Cases:**
+- Modifying specific code sections
+- Updating configuration values
+- Changing function signatures
+- Batch renaming or refactoring
+
+**Prompt:**
+
+```markdown
+Replace specific strings within a specified file.
+
+**Tips:**
+- Only use this tool on text files.
+- Multi-line strings are supported.
+- Can specify a single edit or a list of edits in one call.
+- You should prefer this tool over WriteFile tool and Bash `sed` command.
+```
+
+---
+
+### 9. PatchFile Tool
+
+**Location:** `src/kimi_cli/tools/file/patch.md`
+
+**Purpose:** This prompt provides instructions for the PatchFile tool, which applies unified diff patches to files. This is useful for precise code modifications using the standard patch format.
+
+**Key Features:**
+- Unified diff format support (git diff, diff -u)
+- Clean application with error handling
+- Requires existing file
+- Preferred over manual editing for complex changes
+
+**Use Cases:**
+- Applying generated diffs
+- Making context-aware code changes
+- Applying patches from version control
+- Precise multi-line modifications
+
+**Prompt:**
+
+```markdown
+Apply a unified diff patch to a file.
+
+**Tips:**
+- The patch must be in unified diff format, the format used by `diff -u` and `git diff`.
+- Only use this tool on text files.
+- The tool will fail with error returned if the patch doesn't apply cleanly.
+- The file must exist before applying the patch.
+- You should prefer this tool over WriteFile tool and Bash `sed` command when editing an existing file.
+```
+
+---
+
+### 10. Glob Tool
+
+**Location:** `src/kimi_cli/tools/file/glob.md`
+
+**Purpose:** This prompt provides instructions for the Glob tool, which finds files and directories using glob patterns. It includes important warnings about avoiding patterns that could yield excessive results.
+
+**Key Features:**
+- Standard glob pattern support (*, ?, **)
+- Recursive directory searching
+- Pattern validation to prevent excessive results
+- Examples and anti-patterns
+
+**Use Cases:**
+- Finding files by extension
+- Locating test files
+- Finding configuration files
+- Searching specific directory trees
+
+**Important Restrictions:**
+- Cannot start patterns with `**` (too broad)
+- Should avoid searching in large directories like node_modules, venv
+
+**Prompt:**
+
+```markdown
+Find files and directories using glob patterns. This tool supports standard glob syntax like `*`, `?`, and `**` for recursive searches.
+
+**When to use:**
+- Find files matching specific patterns (e.g., all Python files: `*.py`)
+- Search for files recursively in subdirectories (e.g., `src/**/*.js`)
+- Locate configuration files (e.g., `*.config.*`, `*.json`)
+- Find test files (e.g., `test_*.py`, `*_test.go`)
+
+**Example patterns:**
+- `*.py` - All Python files in current directory
+- `src/**/*.js` - All JavaScript files in src directory recursively
+- `test_*.py` - Python test files starting with "test_"
+- `*.config.{js,ts}` - Config files with .js or .ts extension
+
+**Bad example patterns:**
+- `**`, `**/*.py` - Any pattern starting with '**' will be rejected. Because it would recursively search all directories and subdirectories, which is very likely to yield large result that exceeds your context size. Always use more specific patterns like `src/**/*.py` instead.
+- `node_modules/**/*.js` - Although this does not start with '**', it would still highly possible to yield large result because `node_modules` is well-known to contain too many directories and files. Avoid recursively searching in such directories, other examples include `venv`, `.venv`, `__pycache__`, `target`. If you really need to search in a dependency, use more specific patterns like `node_modules/react/src/*` instead.
+```
+
+---
+
+### 11. Grep Tool
+
+**Location:** `src/kimi_cli/tools/file/grep.md`
+
+**Purpose:** This prompt provides instructions for the Grep tool, a powerful search tool based on ripgrep. It emphasizes using the tool instead of bash grep commands and highlights syntax differences.
+
+**Key Features:**
+- Ripgrep-based pattern matching
+- Fast content searching across files
+- Pattern syntax requires escaping special characters
+
+**Use Cases:**
+- Searching for code patterns
+- Finding function or class definitions
+- Locating specific text in files
+- Code exploration and analysis
+
+**Important Note:**
+- Uses ripgrep syntax (not grep syntax)
+- Special characters like braces need escaping: `\\{` to search for `{`
+
+**Prompt:**
+
+```markdown
+A powerful search tool based-on ripgrep.
+
+**Tips:**
+- ALWAYS use Grep tool instead of running `grep` or `rg` command with Bash tool.
+- Use the ripgrep pattern syntax, not grep syntax. E.g. you need to escape braces like `\\{` to search for `{`.
+```
+
+---
